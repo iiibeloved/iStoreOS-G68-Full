@@ -5,7 +5,7 @@
 # 校验项：
 #   1) 文件大小必须精确 32 MiB（33554432 字节）
 #   2) 尾部为 0xff 擦除态（末 64 KiB 全 0xff）
-#   3) 起始处非 0xff（SPL 存在，BootROM 有可读引导代码）
+#   3) 前 32 KiB 为 0xff 擦除态，0x8000 处存在 RKNS SPL 头（RK356x SPI 布局）
 #   4) 报告 U-Boot 版本串
 #   5) 强制 bootstd/bootflow 能力：本轮目标镜像必须含 bootflow；
 #      同时强判 USB→eMMC→NVMe 的 boot_targets 顺序与长按进 MaskROM 字符串。
@@ -41,9 +41,15 @@ if all(b == 0xff for b in tail):
     print('  [OK]   尾部 64 KiB 为 0xff 擦除态')
 else:
     print('  [FAIL] 尾部 64 KiB 不是 0xff（padding 被覆盖）'); sys.exit(1)
-if d[0:4] == b'\xff\xff\xff\xff':
-    print('  [FAIL] 起始 4 字节为 0xff，SPL 缺失'); sys.exit(1)
-print('  [OK]   起始处非 0xff（SPL 存在）')
+# RK356x SPI 布局：前 32 KiB 必须是擦除态，SPL/RKNS 从 0x8000 开始。
+if d[:0x8000] == b'\xff' * 0x8000:
+    print('  [OK]   前 32 KiB 为擦除态（RK356x SPI 布局）')
+else:
+    print('  [FAIL] 前 32 KiB 非 0xff（不是 SPI NOR 布局）'); sys.exit(1)
+if d[0x8000:0x8004] == b'RKNS':
+    print('  [OK]   0x8000 处存在 RKNS SPL 头')
+else:
+    print('  [FAIL] 0x8000 处无 RKNS SPL 头'); sys.exit(1)
 ver = b''
 for tok in (b'U-Boot 20', b'U-Boot SPL 20'):
     i = d.find(tok)
@@ -65,7 +71,8 @@ if grep -aqE 'bootflow|bootstd' "$IMG"; then
 	# 双系统能力：缺任一即不能同时引导软路由固件与飞牛 PE，阻断发布。
 	# 方案 B：不预置 kernelfile（由 ext4 symlink 跟随解析 vmlinuz）；不再强判 kernelfile 字符串
 	# （旧产物中它只来自 bootcmd 的 setenv，现已移除），也不再强判具体内核版本串。
-	for s in 'load binary file from a filesystem' \
+	for s in 'jedec,spi-nor' \
+	         'load binary file from a filesystem' \
 	         'part uuid' 'ext4load' 'fdt apply' 'nvme_bootdev'; do
 		grep -aqF "$s" "$IMG" && ok "双系统能力: $s" || bad "双系统能力缺失: $s"
 	done

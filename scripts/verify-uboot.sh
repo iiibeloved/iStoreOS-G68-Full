@@ -88,6 +88,51 @@ if [ -s "$ENVF" ]; then
 		ok "env 不依赖 rockusb"
 	fi
 fi
+
+# --- 冷启 SPI-FIT-first 守卫（2026-12-20 真机回归）-------------------------
+# 仅写 u-boot,spl-boot-order 不够：U-Boot 2024.10 的 board_boot_order() 必须
+# 能把 flash 节点映射成 BOOT_DEVICE_SPI。jedec_spi_nor DM 驱动只匹配
+# jedec,spi-nor；旧 spi-nor 会让映射失败并回落 BOOT_DEVICE_MMC1，导致
+# proper 仍从 eMMC 加载。这里同时检查 boot-order 与 DM compatible。
+echo "== [uboot] 1b. 冷启 SPI-FIT-first 启动源守卫 =="
+DTB="$DEV/uboot/static/rk3568-nsy-g68-plus.dts"
+UBDTSI="$DEV/uboot/static/rk3568-nsy-g68-plus-u-boot.dtsi"
+if [ -s "$UBDTSI" ]; then
+	grep -qF 'u-boot,spl-boot-order = "/spi@fe300000/flash@0"' "$UBDTSI" \
+		&& ok "u-boot.dtsi: spl-boot-order 显式指向 SPI flash" \
+		|| bad "u-boot.dtsi: spl-boot-order 未钉死 SPI（仍是 same-as-spl/MMC）"
+	grep -qF 'jedec,spi-nor' "$UBDTSI" \
+		&& ok "u-boot.dtsi: flash@0 含 jedec,spi-nor（SPL DM 可绑定）" \
+		|| bad "u-boot.dtsi: flash@0 缺 jedec,spi-nor（会回落 MMC1）"
+	grep -qF 'bootph-pre-ram' "$UBDTSI" \
+		&& ok "u-boot.dtsi: SFC/NOR 标记 bootph-pre-ram" \
+		|| bad "u-boot.dtsi: SFC/NOR 缺 bootph-pre-ram"
+	# 2026-12-20 round2: 20/25 MHz 不是 RK3568 sclk_sfc 可达频率（无 divider，
+	# 父时钟仅 24/50/75/100/125/150 MHz），clk_set_rate 返回 -2 -> SFC probe
+	# 失败 -> proper 仍从 MMC1 加载。TTL 实测 "set_freq=20000000Hz fail"。
+	if grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<(20000000|25000000)>' "$UBDTSI"; then
+		bad "u-boot.dtsi: spi-max-frequency 为 20/25MHz 非法值（回落 MMC1）"
+	fi
+	grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<24000000>' "$UBDTSI" \
+		&& ok "u-boot.dtsi: spi-max-frequency=24000000（xin24m, CRU 可达）" \
+		|| bad "u-boot.dtsi: 缺 spi-max-frequency=24000000"
+else
+	bad "缺 $UBDTSI"
+fi
+if [ -s "$DTB" ]; then
+	grep -A6 'flash@0' "$DTB" | grep -qF 'jedec,spi-nor' \
+		&& ok "board DTS: flash@0 含 jedec,spi-nor" \
+		|| bad "board DTS: flash@0 缺 jedec,spi-nor"
+	if grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<(20000000|25000000)>' "$DTB"; then
+		bad "board DTS: spi-max-frequency 为 20/25MHz 非法值（回落 MMC1）"
+	fi
+	grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<24000000>' "$DTB" \
+		&& ok "board DTS: spi-max-frequency=24000000（CRU 可达）" \
+		|| bad "board DTS: 缺 spi-max-frequency=24000000"
+else
+	bad "缺 $DTB"
+fi
+
 if [ -s "$SYMF" ]; then
 	for sym in CONFIG_BOOTSTD=y CONFIG_BOOTSTD_FULL=y CONFIG_BOOTSTD_DEFAULTS=y \
 	           CONFIG_BOOTMETH_SCRIPT=y CONFIG_BOOTMETH_EXTLINUX=y \

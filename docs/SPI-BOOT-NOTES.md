@@ -104,6 +104,22 @@
 
 `apply-device.sh` 只投递 `overlay/` 和 `static/`（dts/dtsi/defconfig），`device/uboot/spi/` 目录不进固件构建——SPI 引导改动不影响固件产物本身。
 
+### 4.4 2026-12-20 真机回归：SPL 仍从 MMC1 取 proper 的第二个坑
+
+板级 DTS 的 `flash@0` 只有旧 `spi-nor`，而 U-Boot 2024.10 的 `jedec_spi_nor`
+DM 驱动只匹配 `jedec,spi-nor`。`spl_node_to_boot_device()` 因此无法把
+`/spi@fe300000/flash@0` 映射成 `BOOT_DEVICE_SPI`，SPL 回落到
+`BOOT_DEVICE_MMC1`，加载 eMMC 上的旧 U-Boot proper。修复：
+
+- `device/uboot/static/rk3568-nsy-g68-plus.dts` 与
+  `rk3568-nsy-g68-plus-u-boot.dtsi` 的 `flash@0` 兼容串改为
+  `"jedec,spi-nor", "spi-nor"`；
+- `rk3568-nsy-g68-plus-u-boot.dtsi` 显式写
+  `u-boot,spl-boot-order = "/spi@fe300000/flash@0"`，覆盖上游
+  `same-as-spl` 默认值；
+- `scripts/verify-uboot.sh` 新增 1b 守卫，`scripts/verify-spi-image.sh`
+  产物级检查 `jedec,spi-nor` 字符串。
+
 ---
 
 ## 5. 仍需真机验证项（P3 Gate，未过）
