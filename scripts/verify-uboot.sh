@@ -89,55 +89,95 @@ if [ -s "$ENVF" ]; then
 	fi
 fi
 
-# --- 冷启 SPI-FIT-first 守卫（2026-12-20 真机回归）-------------------------
-# 仅写 u-boot,spl-boot-order 不够：U-Boot 2024.10 的 board_boot_order() 必须
-# 能把 flash 节点映射成 BOOT_DEVICE_SPI。jedec_spi_nor DM 驱动只匹配
-# jedec,spi-nor；旧 spi-nor 会让映射失败并回落 BOOT_DEVICE_MMC1，导致
-# proper 仍从 eMMC 加载。这里同时检查 boot-order 与 DM compatible。
+# --- 冷启 SPI 启动源钉死（SPI-FIT-first）守卫 -------------------------------
+# 背景：真机冷启 SPL 打印 "Trying to boot from MMC1"——U-Boot 2024.10 的
+# board_spl_was_booted_from() 读 BROM bootsource ID 报告 eMMC，使 dtsi 的
+# "same-as-spl" 解析成 /mmc@fe310000，导致 SPL 从 eMMC 而非 SPI 加载 proper。
+# 修复：dtsi 显式把 /spi@fe300000/flash@0 设为 spl-boot-order 首项，并同步
+# build-candidate.sh 的 fdtget 断言。这里双向检查二者，防止回退到 MMC 优先。
 echo "== [uboot] 1b. 冷启 SPI-FIT-first 启动源守卫 =="
-DTB="$DEV/uboot/static/rk3568-nsy-g68-plus.dts"
-UBDTSI="$DEV/uboot/static/rk3568-nsy-g68-plus-u-boot.dtsi"
-if [ -s "$UBDTSI" ]; then
-	grep -qF 'u-boot,spl-boot-order = "/spi@fe300000/flash@0"' "$UBDTSI" \
-		&& ok "u-boot.dtsi: spl-boot-order 显式指向 SPI flash" \
-		|| bad "u-boot.dtsi: spl-boot-order 未钉死 SPI（仍是 same-as-spl/MMC）"
-	grep -qF 'jedec,spi-nor' "$UBDTSI" \
-		&& ok "u-boot.dtsi: flash@0 含 jedec,spi-nor（SPL DM 可绑定）" \
-		|| bad "u-boot.dtsi: flash@0 缺 jedec,spi-nor（会回落 MMC1）"
-	grep -qF 'bootph-pre-ram' "$UBDTSI" \
-		&& ok "u-boot.dtsi: SFC/NOR 标记 bootph-pre-ram" \
-		|| bad "u-boot.dtsi: SFC/NOR 缺 bootph-pre-ram"
-	# 2026-12-20 round2: <24MHz（如 20MHz）低于 RK3568 sclk_sfc 的 24MHz 下限
-	# （无 divider，父时钟仅 24/50/75/100/125/150 MHz），clk_set_rate 返回 -2
-	# -> SFC probe 失败 -> proper 仍从 MMC1 加载（TTL "set_freq=20000000Hz fail"）。
-	# 25MHz 会被驱动取整为 24MHz、实际可运行，本仓统一显式写 24MHz。
-	if grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<20000000>' "$UBDTSI"; then
-		bad "u-boot.dtsi: spi-max-frequency=20000000 低于 CRU 下限（回落 MMC1）"
-	fi
-	if grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<25000000>' "$UBDTSI"; then
-		bad "u-boot.dtsi: 请显式写 24000000 而不是 25000000（25MHz 会被取整为 24MHz）"
-	fi
-	grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<24000000>' "$UBDTSI" \
-		&& ok "u-boot.dtsi: spi-max-frequency=24000000（xin24m, 显式实际时钟）" \
-		|| bad "u-boot.dtsi: 缺 spi-max-frequency=24000000"
+DTSEM="$DEV/uboot/spi/v2/spi-v2.dtsi"
+CANDSH="$DEV/uboot/spi/v2/build-candidate.sh"
+if [ -s "$DTSEM" ]; then
+	# 提取 u-boot,spl-boot-order 赋值行（含续行，取首个分号前的整句）
+	ORDER_LINE=$(tr '\n' ' ' < "$DTSEM" | sed -n 's/.*u-boot,spl-boot-order[[:space:]]*=*\([^;]*\);.*/\1/p')
+	case "$ORDER_LINE" in
+		*'"same-as-spl"'*)
+			bad "dtsi spl-boot-order 仍含 same-as-spl（真机会解析成 eMMC，冷启无法走 SPI FIT）" ;;
+	esac
+	printf '%s' "$ORDER_LINE" | grep -qF '/spi@fe300000/flash@0' \
+		&& ok "dtsi: spl-boot-order 首项为显式 SPI flash 节点" \
+		|| bad "dtsi: spl-boot-order 未显式指向 /spi@fe300000/flash@0"
+	# 本仓库策略：仅 SPI、不回退。若出现 &sdhci/mmc@fe310000 则视为偏离已确认的决定。
+	printf '%s' "$ORDER_LINE" | grep -qE 'sdhci|mmc@fe310000' \
+		&& info "dtsi: 检测到 eMMC 回退项（若非有意请移除；当前决定为仅 SPI）" \
+		|| ok "dtsi: 无 eMMC 回退项（仅 SPI，符合已确认决定）"
 else
-	bad "缺 $UBDTSI"
+	bad "缺 $DTSEM"
 fi
-if [ -s "$DTB" ]; then
-	grep -A6 'flash@0' "$DTB" | grep -qF 'jedec,spi-nor' \
-		&& ok "board DTS: flash@0 含 jedec,spi-nor" \
-		|| bad "board DTS: flash@0 缺 jedec,spi-nor"
-	if grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<20000000>' "$DTB"; then
-		bad "board DTS: spi-max-frequency=20000000 低于 CRU 下限（回落 MMC1）"
-	fi
-	if grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<25000000>' "$DTB"; then
-		bad "board DTS: 请显式写 24000000 而不是 25000000（25MHz 会被取整为 24MHz）"
-	fi
-	grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<24000000>' "$DTB" \
-		&& ok "board DTS: spi-max-frequency=24000000（xin24m, 显式实际时钟）" \
-		|| bad "board DTS: 缺 spi-max-frequency=24000000"
+if [ -s "$CANDSH" ]; then
+	grep -qF "= '/spi@fe300000/flash@0'" "$CANDSH" \
+		&& ok "build-candidate.sh: fdtget 断言已同步为仅 SPI（不含 same-as-spl）" \
+		|| bad "build-candidate.sh: fdtget 断言未同步（仍是旧 same-as-spl 值，会导致构建期失败）"
+	grep -qF 'same-as-spl /spi@fe300000/flash@0' "$CANDSH" \
+		&& bad "build-candidate.sh: 仍残留旧 same-as-spl 断言字符串"
 else
-	bad "缺 $DTB"
+	bad "缺 $CANDSH"
+fi
+# 2026-12-20 真机回归：DT 写了 SPI boot-order 但 proper 仍从 eMMC 加载。
+# 根因是 flash@0 compatible 只有旧 spi-nor，U-Boot 2024.10 的 jedec_spi_nor
+# DM 驱动只匹配 jedec,spi-nor，导致 spl_node_to_boot_device() 映射失败并回落
+# BOOT_DEVICE_MMC1。三处资产必须同时保留 jedec,spi-nor 断言。
+grep -qF 'jedec,spi-nor' "$DTSEM" \
+	&& ok "dtsi: flash@0 含 jedec,spi-nor（SPL DM 可绑定）" \
+	|| bad "dtsi: flash@0 缺 jedec,spi-nor（SPL 会回落 MMC1）"
+if [ -s "$CANDSH" ]; then
+	grep -qF "grep -qx 'jedec,spi-nor'" "$CANDSH" \
+		&& ok "build-candidate.sh: 已断言 jedec,spi-nor" \
+		|| bad "build-candidate.sh: 未断言 jedec,spi-nor"
+fi
+VPY="$HERE/device/uboot/spi/v2/verify-spi.py"
+if [ -s "$VPY" ]; then
+	grep -qF 'b"jedec,spi-nor" in compat' "$VPY" \
+		&& ok "verify-spi.py: 已断言产物 SPL DTB 含 jedec,spi-nor" \
+		|| bad "verify-spi.py: 未断言产物 SPL DTB 含 jedec,spi-nor"
+	grep -qF 'sfc_hz in (24000000' "$VPY" \
+		&& ok "verify-spi.py: 已断言产物 SFC 频率为显式 CRU 档位（24MHz 起）" \
+		|| bad "verify-spi.py: 未断言产物 SFC 频率（<24MHz 会回落 MMC1）"
+else
+	bad "缺 $VPY"
+fi
+# 2026-12-20 round2 真机：compatible 已生效（TTL 出现 rockchip_sfc set_freq），
+# 但 20MHz 低于 RK3568 sclk_sfc 的 24MHz 下限，clk_set_rate 返回 -ENOENT(-2)，
+# SFC probe 失败仍回落 MMC1。25MHz 会被驱动向下取整成 24MHz、实际可运行，
+# 但本仓统一显式写 24MHz，使 DT 声明值与实际时钟一致。
+if grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<20000000>' "$DTSEM"; then
+	bad "dtsi: spi-max-frequency=20000000 非法（RK3568 SFC 不可达，回落 MMC1）"
+fi
+grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<24000000>' "$DTSEM" \
+	&& ok "dtsi: spi-max-frequency=24000000（xin24m, CRU 可达）" \
+	|| bad "dtsi: 缺 spi-max-frequency=24000000"
+
+# 2026-12-20 round3：24MHz 生效后仍回落 MMC1。SPL_SPI_FLASH_TINY 的
+# spi_nor_read_id() 只匹配 spi_nor_ids[]；未开 SPI_FLASH_WINBOND 时该表为空，
+# 板载 W25Q256JWEQ(W25Q256JW 系列, 0xef6019; U-Boot 表项 w25q256fw 只是模板名) 返回 -EMEDIUMTYPE（dev_dbg 静默），flash@0 probe
+# 失败 -> spl_node_to_boot_device() 映射失败 -> 仍是 MMC1。必须同时守 defconfig
+# 与构建脚本，确保品牌 ID 表编进来。
+DEFCFG="$DEV/uboot/static/nsy-g68-plus-rk3568_defconfig"
+if [ -s "$DEFCFG" ]; then
+	grep -qx 'CONFIG_SPI_FLASH_WINBOND=y' "$DEFCFG" \
+		&& ok "defconfig: CONFIG_SPI_FLASH_WINBOND=y（包含 W25Q256JWEQ 0xef6019 ID 表项）" \
+		|| bad "defconfig: 缺 CONFIG_SPI_FLASH_WINBOND=y（spi_nor_ids 为空，SPL 回落 MMC1）"
+else
+	bad "缺 $DEFCFG"
+fi
+if [ -s "$CANDSH" ]; then
+	grep -qF 'SPI_FLASH_WINBOND' "$CANDSH" \
+		&& grep -qF "CONFIG_SPI_FLASH_WINBOND=y" "$CANDSH" \
+		&& ok "build-candidate.sh: 强制要求 CONFIG_SPI_FLASH_WINBOND=y" \
+		|| bad "build-candidate.sh: 未强制要求 SPI_FLASH_WINBOND"
+else
+	bad "缺 $CANDSH"
 fi
 
 if [ -s "$SYMF" ]; then

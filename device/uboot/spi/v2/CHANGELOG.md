@@ -11,3 +11,25 @@ CI follow-up: [run 49967096236](https://github.com/iiibeloved/iStoreOS-G68-Full/
 | `bootflow scan -lb` returns 0 after an ordinary scan even when no OS boots. | Treat all returned scans as no handoff; explicitly scan USB/eMMC/NVMe/DHCP in order, repeat a group after the guarded fnOS fallback. | Mock tested; real U-Boot, slow media, DHCP and target board must pass. |
 | Raw NVMe fallback read only a kernel, passed uninitialised ramdisk/DTB addresses. | Use only a validated file-based boot script on the identified fnOS BOOT layout. | Test actual installed fnOS version on fixture; do not infer success from a mock script. |
 | SPI and eMMC could be rebuilt against different revisions or tagged with newer docs instead of the build commit. | Capture one iStoreOS SHA per workflow; candidate and firmware jobs can succeed/fail independently. Attach exact commits, hash and final DT/Kconfig to Actions. SPI candidate stays out of stable Releases. | Keep GitHub Actions run link and retain the log; no real board claim until report with hashes and board ID exists. |
+
+## 2026-12-20 cold-boot fix sync from standalone SPI repo
+
+The Full-repo SPI candidate assets were brought in line with the fixes proven on
+the standalone image (TTL round1-3):
+
+- `spi-v2.dtsi`: `u-boot,spl-boot-order` pinned to `/spi@fe300000/flash@0` only
+  (no `same-as-spl`, no eMMC fallback); `flash@0` keeps
+  `compatible = "jedec,spi-nor", "spi-nor"` and `spi-max-frequency = <24000000>`
+  (20 MHz is below RK3568 `sclk_sfc`'s 24 MHz floor and made SFC probe fail).
+- `build-candidate.sh`: require `SPI_FLASH_WINBOND` in `symbols[]` and assert
+  `CONFIG_SPI_FLASH_WINBOND=y`, pin `spl-boot-order`, and validate the SPL DTB
+  compatible/frequency values instead of the stale single-string checks.
+- `nsy-g68-plus-rk3568_defconfig`: `CONFIG_SPI_FLASH_WINBOND=y` so the SPL
+  `SPI_FLASH_TINY` ID table contains Winbond's `0xef6019` entry (board chip is
+  W25Q256JWEQ; `w25q256fw` is only U-Boot's ID-table template name). Without it
+  `spi_nor_read_id()` returned `-EMEDIUMTYPE` (dev_dbg, invisible on TTL) and
+  SPL fell back to `BOOT_DEVICE_MMC1`.
+- `verify-spi.py`, `verify-uboot.sh`, `verify-spi-image.sh`: assert the SPL DTB
+  has `jedec,spi-nor`, SPI-only boot order and an explicit rate >=24 MHz, check the
+  Winbond config in defconfig/build script, and match the v2 bootcmd anchors
+  (`SPI-BOOT scan`, `bootflow scan -lbG`, `SPI-FB NVMe fnOS fallback`).
