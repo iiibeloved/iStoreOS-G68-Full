@@ -21,9 +21,10 @@
 	flash@0 {
 		bootph-pre-ram;
 		compatible = "jedec,spi-nor", "spi-nor";
-		/* 20/25 MHz are not CRU-reachable on RK3568 (sclk_sfc mux has no
-		 * divider: 24/50/75/100/125/150 MHz only). Wrong rate -> SPL SFC
-		 * probe fails with err=-2 -> proper falls back to MMC1. */
+		/* Rates below 24 MHz are not reachable on RK3568 (sclk_sfc mux has
+		 * no divider: 24/50/75/100/125/150 MHz only); 20 MHz fails with
+		 * err=-2 and proper falls back to MMC1. 25 MHz would round down to
+		 * 24 MHz, so xin24m is pinned explicitly here. */
 		spi-max-frequency = <24000000>;
 	};
 };

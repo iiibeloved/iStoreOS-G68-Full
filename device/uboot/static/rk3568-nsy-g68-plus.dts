@@ -974,8 +974,9 @@
 		compatible = "jedec,spi-nor", "spi-nor";
 		reg = <0>;
 		/* RK3568 sclk_sfc mux parents: 24/50/75/100/125/150 MHz (no divider).
-		 * 25 MHz is NOT reachable; clk_set_rate returns -EINVAL and SPL
-		 * SFC probe fails -> falls back to MMC1. Use xin24m (24 MHz). */
+		 * <24 MHz (e.g. 20 MHz) makes clk_set_rate return -ENOENT and SPL
+		 * SFC probe fails -> falls back to MMC1. A 25 MHz request rounds
+		 * down to 24 MHz; xin24m (24 MHz) is pinned explicitly. */
 		spi-max-frequency = <24000000>;
 		spi-rx-bus-width = <4>;
 		spi-tx-bus-width = <1>;

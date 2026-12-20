@@ -107,14 +107,18 @@ if [ -s "$UBDTSI" ]; then
 	grep -qF 'bootph-pre-ram' "$UBDTSI" \
 		&& ok "u-boot.dtsi: SFC/NOR 标记 bootph-pre-ram" \
 		|| bad "u-boot.dtsi: SFC/NOR 缺 bootph-pre-ram"
-	# 2026-12-20 round2: 20/25 MHz 不是 RK3568 sclk_sfc 可达频率（无 divider，
-	# 父时钟仅 24/50/75/100/125/150 MHz），clk_set_rate 返回 -2 -> SFC probe
-	# 失败 -> proper 仍从 MMC1 加载。TTL 实测 "set_freq=20000000Hz fail"。
-	if grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<(20000000|25000000)>' "$UBDTSI"; then
-		bad "u-boot.dtsi: spi-max-frequency 为 20/25MHz 非法值（回落 MMC1）"
+	# 2026-12-20 round2: <24MHz（如 20MHz）低于 RK3568 sclk_sfc 的 24MHz 下限
+	# （无 divider，父时钟仅 24/50/75/100/125/150 MHz），clk_set_rate 返回 -2
+	# -> SFC probe 失败 -> proper 仍从 MMC1 加载（TTL "set_freq=20000000Hz fail"）。
+	# 25MHz 会被驱动取整为 24MHz、实际可运行，本仓统一显式写 24MHz。
+	if grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<20000000>' "$UBDTSI"; then
+		bad "u-boot.dtsi: spi-max-frequency=20000000 低于 CRU 下限（回落 MMC1）"
+	fi
+	if grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<25000000>' "$UBDTSI"; then
+		bad "u-boot.dtsi: 请显式写 24000000 而不是 25000000（25MHz 会被取整为 24MHz）"
 	fi
 	grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<24000000>' "$UBDTSI" \
-		&& ok "u-boot.dtsi: spi-max-frequency=24000000（xin24m, CRU 可达）" \
+		&& ok "u-boot.dtsi: spi-max-frequency=24000000（xin24m, 显式实际时钟）" \
 		|| bad "u-boot.dtsi: 缺 spi-max-frequency=24000000"
 else
 	bad "缺 $UBDTSI"
@@ -123,11 +127,14 @@ if [ -s "$DTB" ]; then
 	grep -A6 'flash@0' "$DTB" | grep -qF 'jedec,spi-nor' \
 		&& ok "board DTS: flash@0 含 jedec,spi-nor" \
 		|| bad "board DTS: flash@0 缺 jedec,spi-nor"
-	if grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<(20000000|25000000)>' "$DTB"; then
-		bad "board DTS: spi-max-frequency 为 20/25MHz 非法值（回落 MMC1）"
+	if grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<20000000>' "$DTB"; then
+		bad "board DTS: spi-max-frequency=20000000 低于 CRU 下限（回落 MMC1）"
+	fi
+	if grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<25000000>' "$DTB"; then
+		bad "board DTS: 请显式写 24000000 而不是 25000000（25MHz 会被取整为 24MHz）"
 	fi
 	grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<24000000>' "$DTB" \
-		&& ok "board DTS: spi-max-frequency=24000000（CRU 可达）" \
+		&& ok "board DTS: spi-max-frequency=24000000（xin24m, 显式实际时钟）" \
 		|| bad "board DTS: 缺 spi-max-frequency=24000000"
 else
 	bad "缺 $DTB"
