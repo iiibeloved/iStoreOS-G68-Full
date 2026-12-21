@@ -47,9 +47,10 @@ symbols=(
 )
 for sym in "${symbols[@]}"; do "$src/scripts/config" --file "$obj/.config" -e "$sym"; done
 "$src/scripts/config" --file "$obj/.config" --set-val SF_DEFAULT_BUS 4
-# round4: spl_spi_load_image() passes CONFIG_SF_DEFAULT_SPEED to
-# spi_flash_probe(); _spi_get_bus_and_cs() applies it over the DT rate. U-Boot
-# default 1MHz < RK3568 SFC 24MHz floor -> clk_set_rate -2 -> SPI probe fails.
+# round4: spl_spi_load_image() passes CONFIG_SF_DEFAULT_SPEED to spi_flash_probe();
+# _spi_get_bus_and_cs() applies it over the DT spi-max-frequency. U-Boot default is
+# 1MHz, below RK3568 SFC's 24MHz floor -> clk_set_rate -2 -> "set_freq=1000000Hz
+# fail" -> SPI probe failed -> no boot device at all. Pin 24MHz explicitly.
 "$src/scripts/config" --file "$obj/.config" --set-val SF_DEFAULT_SPEED 24000000
 "$src/scripts/config" --file "$obj/.config" --set-val SYS_SPI_U_BOOT_OFFS 0x60000
 python3 "$here/set-bootcommand.py" write "$obj/.config" "$here/bootcmd.txt"

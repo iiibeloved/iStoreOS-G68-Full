@@ -180,10 +180,11 @@ else
 	bad "缺 $CANDSH"
 fi
 
-# 2026-12-21 round4：Trying to boot from SPI 已出现，但 spl_spi_load_image()
-# 把 CONFIG_SF_DEFAULT_SPEED 传给 spi_flash_probe()，_spi_get_bus_and_cs() 用它
-# 覆盖 DT 的 24MHz。默认 1MHz 低于 sclk_sfc 24MHz 下限 -> clk_set_rate -2 ->
-# "set_freq=1000000Hz fail" -> SPI probe failed -> 所有介质都起不来。
+# 2026-12-21 round4 真机：Trying to boot from SPI 已出现（前面修复全部生效），
+# 但 spl_spi_load_image() 把 CONFIG_SF_DEFAULT_SPEED 传给 spi_flash_probe()，
+# _spi_get_bus_and_cs() 用它覆盖 DT 的 24MHz。默认 1MHz 低于 sclk_sfc 24MHz
+# 下限 -> clk_set_rate -2 -> "set_freq=1000000Hz fail" -> SPI probe failed ->
+# 无回退 -> 所有介质都起不来。必须显式把 SF_DEFAULT_SPEED 固定为 24MHz。
 if [ -s "$DEFCFG" ]; then
 	grep -qx 'CONFIG_SF_DEFAULT_SPEED=24000000' "$DEFCFG" \
 		&& ok "defconfig: CONFIG_SF_DEFAULT_SPEED=24000000（SPL SPI probe 频率）" \
