@@ -159,6 +159,23 @@ DM 驱动只匹配 `jedec,spi-nor`。`spl_node_to_boot_device()` 因此无法把
 
 ---
 
+### round4：SF_DEFAULT_SPEED 1MHz 覆盖 DT 的 24MHz（2026-12-21 真机）
+
+刷入 v6 后 TTL 已出现 `Trying to boot from SPI`（前述修复生效），但随后
+`set_freq=1000000Hz fail ... (err=-2)` / `SPI probe failed` /
+`failed to boot from all boot devices`，USB/eMMC 全不启动。
+
+`spl_spi_load_image()` 把 `CONFIG_SF_DEFAULT_SPEED` 传给 `spi_flash_probe()`，
+`_spi_get_bus_and_cs()` 用它覆盖 DT 的 `spi-max-frequency`。构建默认 1MHz
+低于 `sclk_sfc` 24MHz 下限 -> `clk_set_rate` -2 -> SFC probe 失败。旧的
+20/24MHz 报错来自 eMMC 旧 proper，这次 1MHz 是 SPL 自己在 SPI 路径打印的。
+
+**修复**：defconfig / build-candidate 显式设 `CONFIG_SF_DEFAULT_SPEED=24000000`，
+`verify-uboot.sh` 守卫。判据：TTL 无 `set_freq` 报错，出现 `Trying to boot from SPI`
+后进入 `SPI-BOOT scan ...`。
+
+---
+
 ## 5. 仍需真机验证项（P3 Gate，未过）
 
 - 长按 Reset 进 MaskROM；三介质引导；飞牛 `bootflow` 命中 NVMe BOOT 分区并 `booti`；`poweroff` 真断电。

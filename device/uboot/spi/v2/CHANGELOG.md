@@ -33,3 +33,20 @@ the standalone image (TTL round1-3):
   has `jedec,spi-nor`, SPI-only boot order and an explicit rate >=24 MHz, check the
   Winbond config in defconfig/build script, and match the v2 bootcmd anchors
   (`SPI-BOOT scan`, `bootflow scan -lbG`, `SPI-FB NVMe fnOS fallback`).
+
+## round4 (2026-12-21) — SF_DEFAULT_SPEED 1MHz overrides DT 24MHz
+
+Real board after v6: `Trying to boot from SPI` appears, but SPL dies with
+`set_freq=1000000Hz fail ... Cannot set speed (err=-2)` / `SPI probe failed` /
+`failed to boot from all boot devices`; no media boots because SPL never
+loads a proper and there is no fallback.
+
+`spl_spi_load_image()` calls `spi_flash_probe(bus, cs, CONFIG_SF_DEFAULT_SPEED,
+CONFIG_SF_DEFAULT_MODE)`; `_spi_get_bus_and_cs()` applies that speed over the
+DT `spi-max-frequency`. Compiled default 1MHz < RK3568 SFC 24MHz floor ->
+`clk_set_rate` -ENOENT (-2) -> SFC probe fails. (The earlier 20/24MHz errors
+were from the old proper on eMMC; this 1MHz is SPL itself on the SPI path.)
+
+Fix: pin `CONFIG_SF_DEFAULT_SPEED=24000000` in defconfig and build-candidate,
+and assert in `verify-uboot.sh`. Expected TTL: no `set_freq` error,
+`Trying to boot from SPI` then `SPI-BOOT scan ...`.
