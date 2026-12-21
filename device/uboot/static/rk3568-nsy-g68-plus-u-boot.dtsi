@@ -5,6 +5,27 @@
 / {
 	chosen {
 		stdout-path = &uart2;
+		/* Cold boot must reload U-Boot proper from SPI FIT at 0x60000.
+		 * rk356x-u-boot.dtsi defaults to "same-as-spl", which resolves to
+		 * eMMC on this board; override it with the explicit SPI flash node. */
+		u-boot,spl-boot-order = "/spi@fe300000/flash@0";
+	};
+};
+
+/* Keep the SFC/NOR node in SPL DTB and make it DM-bindable. Without
+ * jedec,spi-nor the U-Boot 2024.10 jedec_spi_nor driver cannot bind the
+ * node, spl_node_to_boot_device() fails, and SPL falls back to MMC1. */
+&sfc {
+	bootph-pre-ram;
+
+	flash@0 {
+		bootph-pre-ram;
+		compatible = "jedec,spi-nor", "spi-nor";
+		/* Rates below 24 MHz are not reachable on RK3568 (sclk_sfc mux has
+		 * no divider: 24/50/75/100/125/150 MHz only); 20 MHz fails with
+		 * err=-2 and proper falls back to MMC1. 25 MHz would round down to
+		 * 24 MHz, so xin24m is pinned explicitly here. */
+		spi-max-frequency = <24000000>;
 	};
 };
 

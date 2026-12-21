@@ -36,7 +36,7 @@ make -C "$src" O="$obj" nsy-g68-plus-rk3568_defconfig
 symbols=(
     ROCKCHIP_SPI_IMAGE ROCKCHIP_SFC SPI DM_SPI SPI_FLASH DM_SPI_FLASH
     SPL_SPI SPL_DM_SPI SPL_DM_SPI_FLASH SPL_SPI_FLASH_SUPPORT SPL_SPI_LOAD
-    SPI_FLASH_SFDP_SUPPORT SPL_BOARD_INIT ROCKCHIP_EXTERNAL_TPL ADC SPL_ADC SARADC_ROCKCHIP
+    SPI_FLASH_SFDP_SUPPORT SPI_FLASH_WINBOND SPL_BOARD_INIT ROCKCHIP_EXTERNAL_TPL ADC SPL_ADC SARADC_ROCKCHIP
     SYSRESET SYSRESET_CMD_RESET SPL_SYSRESET
     SPL_POWER DM_REGULATOR DM_REGULATOR_FIXED SPL_DM_REGULATOR SPL_DM_REGULATOR_FIXED
     DM_GPIO SPL_GPIO SPL_DM_GPIO ROCKCHIP_GPIO
@@ -47,6 +47,10 @@ symbols=(
 )
 for sym in "${symbols[@]}"; do "$src/scripts/config" --file "$obj/.config" -e "$sym"; done
 "$src/scripts/config" --file "$obj/.config" --set-val SF_DEFAULT_BUS 4
+# round4: spl_spi_load_image() passes CONFIG_SF_DEFAULT_SPEED to
+# spi_flash_probe(); _spi_get_bus_and_cs() applies it over the DT rate. U-Boot
+# default 1MHz < RK3568 SFC 24MHz floor -> clk_set_rate -2 -> SPI probe fails.
+"$src/scripts/config" --file "$obj/.config" --set-val SF_DEFAULT_SPEED 24000000
 "$src/scripts/config" --file "$obj/.config" --set-val SYS_SPI_U_BOOT_OFFS 0x60000
 python3 "$here/set-bootcommand.py" write "$obj/.config" "$here/bootcmd.txt"
 make -C "$src" O="$obj" olddefconfig
@@ -57,6 +61,8 @@ for sym in "${symbols[@]}"; do
         { echo "Kconfig dropped CONFIG_${sym}; resolve dependencies, do not package" >&2; exit 1; }
 done
 grep -qx 'CONFIG_SF_DEFAULT_BUS=4' "$obj/.config"
+grep -qx 'CONFIG_SF_DEFAULT_SPEED=24000000' "$obj/.config" ||
+    { echo "SF_DEFAULT_SPEED is not 24MHz; SPL SPI probe would fail with 1MHz" >&2; exit 1; }
 grep -Eiq '^CONFIG_SYS_SPI_U_BOOT_OFFS=0x0*60000$' "$obj/.config"
 grep -Eiq '^CONFIG_ROCKCHIP_BOOT_MODE_REG=0x0*fdc20200$' "$obj/.config"
 make -C "$src" O="$obj" -j"${JOBS:-4}" 2>&1 | tee "$out/build.log"
@@ -70,7 +76,33 @@ dt="$obj/spl/u-boot-spl.dtb"
 test -s "$dt"
 cp "$dt" "$out/spl.dtb"
 test "$(fdtget -t s "$dt" /spi@fe300000 status)" = okay
-test "$(fdtget -t s "$dt" /spi@fe300000/flash@0 compatible)" = spi-nor
+# Board SPI NOR is Winbond W25Q256JWEQ (W25Q256JW series, JEDEC 0xef6019;
+# U-Boot's ID-table template name w25q256fw is not the physical part number).
+# With SPL_SPI_FLASH_TINY
+# Y, spi_nor_ids[] is still compiled from spi-nor-ids.c and entries are gated
+# per vendor. Without SPI_FLASH_WINBOND the table is empty: spi_nor_read_id()
+# returns -EMEDIUMTYPE (dev_dbg, silent on TTL), flash probe fails and
+# spl_node_to_boot_device() falls back to BOOT_DEVICE_MMC1.
+grep -qx 'CONFIG_SPI_FLASH_WINBOND=y' "$obj/.config" ||
+    { echo "SPI flash vendor ID table lacks WINBOND; flash@0 probe would fail -> MMC1" >&2; exit 1; }
+# SPL boot-order mapping requires a DM-bindable SPI flash node.  The board
+# DTS only has legacy "spi-nor", which U-Boot 2024.10's jedec_spi_nor driver
+# does not match; then board_boot_order() falls back to BOOT_DEVICE_MMC1.
+flash_compat=$(fdtget -t s "$dt" /spi@fe300000/flash@0 compatible)
+printf '%s\n' "$flash_compat" | tr ' ' '\n' | grep -qx 'jedec,spi-nor' ||
+    { echo "SPL DTB flash@0 must include jedec,spi-nor (got: $flash_compat)" >&2; exit 1; }
+printf '%s\n' "$flash_compat" | tr ' ' '\n' | grep -qx 'spi-nor' ||
+    { echo "SPL DTB flash@0 must keep legacy spi-nor compatibility" >&2; exit 1; }
+# RK3568 CRU sclk_sfc has no divider; reachable rates are 24/50/75/100/125/150
+# MHz. A request below 24 MHz (e.g. 20 MHz) makes clk_set_rate() return -ENOENT,
+# SFC probe aborts and SPL falls back to MMC1 (TTL round2:
+# "set_freq=20000000Hz fail ... err=-2"). A 25 MHz request would be rounded
+# down to 24 MHz; we pin the explicit 24 MHz value in both DT and guard.
+sfc_hz=$(fdtget -t u "$dt" /spi@fe300000/flash@0 spi-max-frequency)
+case "$sfc_hz" in
+    24000000|50000000|75000000|100000000|125000000|150000000) ;;
+    *) echo "SPL DTB flash@0 spi-max-frequency=$sfc_hz must be an explicit RK3568 SFC rate >=24MHz (25MHz would round to 24MHz; <24MHz fails)" >&2; exit 1 ;;
+esac
 test "$(fdtget -t s "$dt" /saradc@fe720000 status)" = okay
 test "$(fdtget -t s "$dt" /vcc1v8-adc regulator-name)" = vcc1v8_adc
 fdtget -t x "$dt" /saradc@fe720000 vref-supply > /dev/null

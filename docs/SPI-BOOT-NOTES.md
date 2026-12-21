@@ -104,6 +104,76 @@
 
 `apply-device.sh` 只投递 `overlay/` 和 `static/`（dts/dtsi/defconfig），`device/uboot/spi/` 目录不进固件构建——SPI 引导改动不影响固件产物本身。
 
+### 4.4 2026-12-20 真机回归：SPL 仍从 MMC1 取 proper 的第二个坑
+
+板级 DTS 的 `flash@0` 只有旧 `spi-nor`，而 U-Boot 2024.10 的 `jedec_spi_nor`
+DM 驱动只匹配 `jedec,spi-nor`。`spl_node_to_boot_device()` 因此无法把
+`/spi@fe300000/flash@0` 映射成 `BOOT_DEVICE_SPI`，SPL 回落到
+`BOOT_DEVICE_MMC1`，加载 eMMC 上的旧 U-Boot proper。修复：
+
+- `device/uboot/static/rk3568-nsy-g68-plus.dts` 与
+  `rk3568-nsy-g68-plus-u-boot.dtsi` 的 `flash@0` 兼容串改为
+  `"jedec,spi-nor", "spi-nor"`；
+- `rk3568-nsy-g68-plus-u-boot.dtsi` 显式写
+  `u-boot,spl-boot-order = "/spi@fe300000/flash@0"`，覆盖上游
+  `same-as-spl` 默认值；
+- `scripts/verify-uboot.sh` 新增 1b 守卫，`scripts/verify-spi-image.sh`
+  产物级检查 `jedec,spi-nor` 字符串。
+
+### 4.5 2026-12-20 round3：`Trying to boot from MMC1` 的真正最后一环（SPI NOR ID 表为空）
+
+过程回顾（TTL 日志在 `G:\Mobaxterm Logs`）：
+
+1. **22:02（fix1，20MHz + 双 compatible）**：SPL 已绑定 `jedec,spi-nor`，
+   `spi_claim_bus()` 调 `rockchip_sfc_set_speed(20MHz)`，因 RK3568
+   `sclk_sfc` 无分频、最低档 24MHz，`clk_set_rate()` 返回 `-ENOENT(-2)`：
+   `set_freq=20000000Hz fail ... Cannot set speed (err=-2)` → 回落 MMC1。
+2. **22:19 / 22:32（fix2，24MHz）**：错误消失，但仍 `Trying to boot from MMC1`、
+   `SPI-BOOT scan` 未出现，且加载了 eMMC 上 Oct 15 旧 proper。
+3. **不是 bootph-pre-ram 缺失**：`spl.dtb` 是 U-Boot 2024.10 经
+   `fdtgrep` 两次过滤后的产物，第二次过滤会主动用 `-P bootph-pre-ram`
+   等删除标记属性；因此 `spl.dtb` 中搜不到 `bootph-pre-ram` 是正常现象。
+   `spi@fe300000`、`flash@0` 节点仍出现在 `spl.dtb`，说明过滤时已被选中。
+4. **真正原因**：SPL 使用 `CONFIG_SPL_SPI_FLASH_TINY=y`，但
+   `drivers/mtd/spi/spi-nor-ids.c` 里所有厂商条目都被
+   `#ifdef CONFIG_SPI_FLASH_<VENDOR>` 包裹；候选 `.config` 中
+   `CONFIG_SPI_FLASH_WINBOND` 等**一个都没开**，导致 SPL 里
+   `spi_nor_ids[]` 只剩终止项 `{ }`。板载芯片为 Winbond W25Q256JWEQ
+   （W25Q256JW 系列，JEDEC ID `0xef6019`；U-Boot 表项 `w25q256fw` 只是
+   同 ID 的模板名，不是实物型号），`spi_nor_read_id()`
+   读到 ID 后在空表中匹配失败，返回 `-EMEDIUMTYPE`（仅 `dev_dbg`，
+   TTL 不可见）→ `spi_flash_std_probe()` 失败 →
+   `uclass_get_device_by_of_offset(UCLASS_SPI_FLASH, node)` 失败 →
+   `spl_node_to_boot_device()` 返回负值 →
+   `board_boot_order()` 无有效项，回落 `spl_boot_device()` 硬编码的
+   `BOOT_DEVICE_MMC1`。
+
+**修复**：defconfig 与 `build-candidate.sh` 强制
+`CONFIG_SPI_FLASH_WINBOND=y`，使 SPL 的 `spi_nor_ids[]` 包含 `0xef6019`；
+`verify-uboot.sh` 同时守卫 defconfig 与构建脚本。仅改 `bootph-pre-ram`
+或频率都无法解决这一环。
+
+**为何 fix1/fix2 下 Armbian 还能启动**：SPL 回落加载 eMMC 上旧 proper
+（Oct 15），由旧 proper 的 bootflow 引导 U 盘 Armbian，并非 SPL 从 SPI
+成功读取 FIT。
+
+---
+
+### round4：SF_DEFAULT_SPEED 1MHz 覆盖 DT 的 24MHz（2026-12-21 真机）
+
+刷入 v6 后 TTL 已出现 `Trying to boot from SPI`（前述修复生效），但随后
+`set_freq=1000000Hz fail ... (err=-2)` / `SPI probe failed` /
+`failed to boot from all boot devices`，USB/eMMC 全不启动。
+
+`spl_spi_load_image()` 把 `CONFIG_SF_DEFAULT_SPEED` 传给 `spi_flash_probe()`，
+`_spi_get_bus_and_cs()` 用它覆盖 DT 的 `spi-max-frequency`。构建默认 1MHz
+低于 `sclk_sfc` 24MHz 下限 -> `clk_set_rate` -2 -> SFC probe 失败。旧的
+20/24MHz 报错来自 eMMC 旧 proper，这次 1MHz 是 SPL 自己在 SPI 路径打印的。
+
+**修复**：defconfig / build-candidate 显式设 `CONFIG_SF_DEFAULT_SPEED=24000000`，
+`verify-uboot.sh` 守卫。判据：TTL 无 `set_freq` 报错，出现 `Trying to boot from SPI`
+后进入 `SPI-BOOT scan ...`。
+
 ---
 
 ## 5. 仍需真机验证项（P3 Gate，未过）

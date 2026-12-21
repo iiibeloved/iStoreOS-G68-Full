@@ -124,6 +124,81 @@ if [ -s "$CANDSH" ]; then
 else
 	bad "缺 $CANDSH"
 fi
+# 2026-12-20 真机回归：DT 写了 SPI boot-order 但 proper 仍从 eMMC 加载。
+# 根因是 flash@0 compatible 只有旧 spi-nor，U-Boot 2024.10 的 jedec_spi_nor
+# DM 驱动只匹配 jedec,spi-nor，导致 spl_node_to_boot_device() 映射失败并回落
+# BOOT_DEVICE_MMC1。三处资产必须同时保留 jedec,spi-nor 断言。
+grep -qF 'jedec,spi-nor' "$DTSEM" \
+	&& ok "dtsi: flash@0 含 jedec,spi-nor（SPL DM 可绑定）" \
+	|| bad "dtsi: flash@0 缺 jedec,spi-nor（SPL 会回落 MMC1）"
+if [ -s "$CANDSH" ]; then
+	grep -qF "grep -qx 'jedec,spi-nor'" "$CANDSH" \
+		&& ok "build-candidate.sh: 已断言 jedec,spi-nor" \
+		|| bad "build-candidate.sh: 未断言 jedec,spi-nor"
+fi
+VPY="$HERE/device/uboot/spi/v2/verify-spi.py"
+if [ -s "$VPY" ]; then
+	grep -qF 'b"jedec,spi-nor" in compat' "$VPY" \
+		&& ok "verify-spi.py: 已断言产物 SPL DTB 含 jedec,spi-nor" \
+		|| bad "verify-spi.py: 未断言产物 SPL DTB 含 jedec,spi-nor"
+	grep -qF 'sfc_hz in (24000000' "$VPY" \
+		&& ok "verify-spi.py: 已断言产物 SFC 频率为显式 CRU 档位（24MHz 起）" \
+		|| bad "verify-spi.py: 未断言产物 SFC 频率（<24MHz 会回落 MMC1）"
+else
+	bad "缺 $VPY"
+fi
+# 2026-12-20 round2 真机：compatible 已生效（TTL 出现 rockchip_sfc set_freq），
+# 但 20MHz 低于 RK3568 sclk_sfc 的 24MHz 下限，clk_set_rate 返回 -ENOENT(-2)，
+# SFC probe 失败仍回落 MMC1。25MHz 会被驱动向下取整成 24MHz、实际可运行，
+# 但本仓统一显式写 24MHz，使 DT 声明值与实际时钟一致。
+if grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<20000000>' "$DTSEM"; then
+	bad "dtsi: spi-max-frequency=20000000 非法（RK3568 SFC 不可达，回落 MMC1）"
+fi
+grep -qE 'spi-max-frequency[[:space:]]*=[[:space:]]*<24000000>' "$DTSEM" \
+	&& ok "dtsi: spi-max-frequency=24000000（xin24m, CRU 可达）" \
+	|| bad "dtsi: 缺 spi-max-frequency=24000000"
+
+# 2026-12-20 round3：24MHz 生效后仍回落 MMC1。SPL_SPI_FLASH_TINY 的
+# spi_nor_read_id() 只匹配 spi_nor_ids[]；未开 SPI_FLASH_WINBOND 时该表为空，
+# 板载 W25Q256JWEQ(W25Q256JW 系列, 0xef6019; U-Boot 表项 w25q256fw 只是模板名) 返回 -EMEDIUMTYPE（dev_dbg 静默），flash@0 probe
+# 失败 -> spl_node_to_boot_device() 映射失败 -> 仍是 MMC1。必须同时守 defconfig
+# 与构建脚本，确保品牌 ID 表编进来。
+DEFCFG="$DEV/uboot/static/nsy-g68-plus-rk3568_defconfig"
+if [ -s "$DEFCFG" ]; then
+	grep -qx 'CONFIG_SPI_FLASH_WINBOND=y' "$DEFCFG" \
+		&& ok "defconfig: CONFIG_SPI_FLASH_WINBOND=y（包含 W25Q256JWEQ 0xef6019 ID 表项）" \
+		|| bad "defconfig: 缺 CONFIG_SPI_FLASH_WINBOND=y（spi_nor_ids 为空，SPL 回落 MMC1）"
+else
+	bad "缺 $DEFCFG"
+fi
+if [ -s "$CANDSH" ]; then
+	grep -qF 'SPI_FLASH_WINBOND' "$CANDSH" \
+		&& grep -qF "CONFIG_SPI_FLASH_WINBOND=y" "$CANDSH" \
+		&& ok "build-candidate.sh: 强制要求 CONFIG_SPI_FLASH_WINBOND=y" \
+		|| bad "build-candidate.sh: 未强制要求 SPI_FLASH_WINBOND"
+else
+	bad "缺 $CANDSH"
+fi
+
+# 2026-12-21 round4：Trying to boot from SPI 已出现，但 spl_spi_load_image()
+# 把 CONFIG_SF_DEFAULT_SPEED 传给 spi_flash_probe()，_spi_get_bus_and_cs() 用它
+# 覆盖 DT 的 24MHz。默认 1MHz 低于 sclk_sfc 24MHz 下限 -> clk_set_rate -2 ->
+# "set_freq=1000000Hz fail" -> SPI probe failed -> 所有介质都起不来。
+if [ -s "$DEFCFG" ]; then
+	grep -qx 'CONFIG_SF_DEFAULT_SPEED=24000000' "$DEFCFG" \
+		&& ok "defconfig: CONFIG_SF_DEFAULT_SPEED=24000000（SPL SPI probe 频率）" \
+		|| bad "defconfig: 缺 CONFIG_SF_DEFAULT_SPEED=24000000（默认 1MHz 会让 SPL SPI probe 失败）"
+else
+	bad "缺 $DEFCFG"
+fi
+if [ -s "$CANDSH" ]; then
+	grep -qF 'SF_DEFAULT_SPEED 24000000' "$CANDSH" \
+		&& grep -qF 'CONFIG_SF_DEFAULT_SPEED=24000000' "$CANDSH" \
+		&& ok "build-candidate.sh: 强制要求 SF_DEFAULT_SPEED=24000000" \
+		|| bad "build-candidate.sh: 未强制要求 SF_DEFAULT_SPEED=24000000"
+else
+	bad "缺 $CANDSH"
+fi
 
 if [ -s "$SYMF" ]; then
 	for sym in CONFIG_BOOTSTD=y CONFIG_BOOTSTD_FULL=y CONFIG_BOOTSTD_DEFAULTS=y \

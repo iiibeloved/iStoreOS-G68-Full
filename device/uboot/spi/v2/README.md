@@ -2,7 +2,7 @@
 
 > **关键升级（v3）**：冷启 SPL 已改为直接从 SPI FIT (`0x60000`) 加载 U-Boot proper——`spi-v2.dtsi` 的 `spl-boot-order` 从 `same-as-spl` 改为显式 `/spi@fe300000/flash@0`（仅 SPI、不设 eMMC 回退），因此无 eMMC 的 SPI+NVMe 机器也能自行开机。改动细节与守卫见 [CHANGELOG](CHANGELOG.md) 的 v3 条目和仓库根 README。
 
-**状态：源码与测试包，产物以 Release 的 `SPI.img` 为准。** 目标是用单独的 SPI 构建修复 Full 12.16-r1；正常的 eMMC 固件与其启动段不被此脚本改动。不自动写盘到任何路由器。交叉编译与结构检查通过后，候选可改名为正式版 `SPI.img`；冷启 SPI-FIT-first 的真机 TTL 仍需刷入后确认。
+**状态：源码与测试包，产物以 Release 的 `SPI.img` 为准。** 目标是用单独的 SPI 构建修复 Full 12.16-r1；正常的 eMMC 固件与其启动段不被此脚本改动。不自动写盘到任何路由器。交叉编译与结构检查通过后，候选可改名为正式版 `SPI.img`；冷启 SPI-FIT-first 已于 2026-12-21 在 G68-PLUS 真机 TTL 验证通过（插 U 盘进 Armbian / 拔 U 盘按 usb→mmc0 进 eMMC iStoreOS，proper 均来自 SPI）。
 
 ## 对应的行为
 
